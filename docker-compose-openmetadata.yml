@@ -33,7 +33,7 @@ services:
       - ./docker-volume/db-data-postgres:/var/lib/postgresql/data
     networks:
       - app_net
-      - red_gob
+      - red_infra
     healthcheck:
       test: psql -U postgres -tAc 'select 1' -d openmetadata_db
       interval: 15s
@@ -410,7 +410,7 @@ services:
         condition: service_completed_successfully
     networks:
       - app_net
-      - red_gob
+      - red_infra
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8586/healthcheck"]
 
@@ -444,7 +444,7 @@ services:
       - "8081:8080"
     networks:
       - app_net
-      - red_gob
+      - red_infra
     volumes:
       - ingestion-volume-dag-airflow:/opt/airflow/dag_generated_configs
       - ingestion-volume-dags:/opt/airflow/dags
@@ -456,5 +456,5 @@ networks:
       driver: default
       config:
         - subnet: "172.16.240.0/24"
-  red_gob:
+  red_infra:
     external: true

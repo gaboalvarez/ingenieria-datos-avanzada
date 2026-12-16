@@ -1,0 +1,44 @@
+services:
+  databasesql:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${PG_USER:-username}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-password}
+      POSTGRES_DB: ${PG_DB:-db_relacional}
+    ports:
+      - "5433:5432"
+    volumes:
+      - db_relacional_vol:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - red_infra
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-adminpassword}
+    volumes:
+      - pgadmin_vol:/var/lib/pgadmin
+    depends_on:
+      databasesql:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - red_infra
+
+volumes:
+  db_relacional_vol:
+  pgadmin_vol:
+
+networks:
+  red_infra:
+    name: red_infra
