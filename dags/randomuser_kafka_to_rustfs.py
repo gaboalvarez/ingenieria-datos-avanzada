@@ -6,10 +6,11 @@ import pendulum
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
+sys.path.insert(0, "/opt/airflow")
 sys.path.insert(0, "/opt/airflow/scripts")
 
+from kafka_to_mongo import ingest_kafka_to_mongo, read_mongo_to_raw
 from randomuser_lake import (
-    extract_kafka_to_raw,
     load_staging,
     create_master_parquet,
     load_master_to_postgres,
@@ -24,7 +25,7 @@ default_args = {
 
 with DAG(
     dag_id="randomuser_kafka_to_rustfs",
-    description="ETL Kafka -> RustFS Medallion -> PostgreSQL",
+    description="ETL secuencial Kafka -> MongoDB -> RustFS Medallion -> PostgreSQL",
     schedule="*/10 * * * *",
     start_date=pendulum.datetime(
         2026, 12, 17,
@@ -33,14 +34,26 @@ with DAG(
     catchup=False,
     max_active_runs=1,
     default_args=default_args,
-    tags=["randomuser", "kafka", "rustfs", "postgres", "etl"],
+    tags=["randomuser", "kafka", "mongodb", "rustfs", "postgres", "etl"],
 ) as dag:
 
-    raw_task = PythonOperator(
-        task_id="extract_kafka_to_raw",
-        python_callable=extract_kafka_to_raw,
+    mongo_task = PythonOperator(
+        task_id="consume_kafka_to_mongo",
+        python_callable=ingest_kafka_to_mongo,
         op_kwargs={
-            "execution_id": "{{ ts_nodash }}"
+            "execution_id": "{{ ts_nodash }}",
+            "mongo_db": "datalake_raw",
+            "mongo_collection": "raw_random_users",
+        },
+    )
+
+    raw_task = PythonOperator(
+        task_id="extract_mongo_to_raw",
+        python_callable=read_mongo_to_raw,
+        op_kwargs={
+            "execution_id": "{{ ts_nodash }}",
+            "mongo_db": "datalake_raw",
+            "mongo_collection": "raw_random_users",
         },
     )
 
@@ -48,7 +61,7 @@ with DAG(
         task_id="transform_raw_to_staging",
         python_callable=load_staging,
         op_kwargs={
-            "raw_key": "{{ ti.xcom_pull(task_ids='extract_kafka_to_raw') }}",
+            "raw_key": "{{ ti.xcom_pull(task_ids='extract_mongo_to_raw') }}",
             "execution_id": "{{ ts_nodash }}",
         },
     )
@@ -71,4 +84,10 @@ with DAG(
         },
     )
 
-    raw_task >> staging_task >> master_task >> postgres_task
+    (
+        mongo_task
+        >> raw_task
+        >> staging_task
+        >> master_task
+        >> postgres_task
+    )
