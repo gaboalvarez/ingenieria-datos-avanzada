@@ -26,6 +26,8 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+  networks:
+    - red_infra
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
     &airflow-common-depends-on
@@ -43,6 +45,8 @@ services:
       POSTGRES_DB: airflow
     volumes:
       - postgres-db-volume:/var/lib/postgresql/data
+    networks:
+      - red_infra
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "airflow"]
       interval: 10s
@@ -54,6 +58,8 @@ services:
     image: redis:7.2-bookworm
     expose:
       - 6379
+    networks:
+      - red_infra
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -269,3 +275,7 @@ services:
 
 volumes:
   postgres-db-volume:
+
+networks:
+  red_infra:
+    external: true
