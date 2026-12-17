@@ -48,6 +48,7 @@ services:
       - "${PG_PORT}:5432"
     volumes:
       - db_relacional_vol:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s

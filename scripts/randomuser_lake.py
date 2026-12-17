@@ -3,11 +3,18 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
 
 import boto3
 from botocore.exceptions import ClientError
 from confluent_kafka import Consumer, KafkaException
+
+import io
+import pyarrow as pa
+import pyarrow.parquet as pq
+import psycopg2
+
+from psycopg2.extras import execute_values
 
 
 # ============================================================
@@ -243,30 +250,384 @@ def load_staging(raw_key, execution_id):
 
 
 # ============================================================
-# MASTER - ESTRUCTURA PREPARADA
+# CONFIGURACION POSTGRESQL Y MASTER PARQUET
 # ============================================================
 
-def prepare_master(staging_key, execution_id):
+PG_HOST = os.getenv("PG_HOST", "databasesql")
+PG_PORT = 5432
+PG_DB = os.getenv("PG_DB")
+PG_USER = os.getenv("PG_USER")
+PG_PASSWORD = os.getenv("PG_PASSWORD")
+
+MAX_RECORDS_PER_PARQUET = 1000
+
+
+def get_postgres_connection():
+    """Crea una conexión a PostgreSQL."""
+
+    return psycopg2.connect(
+        host=PG_HOST,
+        port=PG_PORT,
+        dbname=PG_DB,
+        user=PG_USER,
+        password=PG_PASSWORD,
+    )
+
+
+def parse_date(value):
+    """Convierte un valor a date."""
+
+    if not value:
+        return None
+
+    if isinstance(value, date):
+        return value
+
+    return date.fromisoformat(str(value)[:10])
+
+
+def parse_timestamp(value):
+    """Convierte un ISO timestamp a datetime."""
+
+    if not value:
+        return None
+
+    if isinstance(value, datetime):
+        return value
+
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+# ============================================================
+# STAGING -> MASTER (PARQUET)
+# ============================================================
+
+def create_master_parquet(staging_key, execution_id):
+    """
+    Lee el JSON de Staging, divide los registros en bloques
+    de hasta 1.000 y genera archivos Parquet en RustFS.
+    """
+
     s3 = get_s3_client()
 
-    master_folder = f"master/mst_random_users_{execution_id}"
-
-    # Por ahora no cargamos datos en Master.
-    # Este objeto permite visualizar la carpeta en RustFS.
-    marker_key = f"{master_folder}/_PENDING.txt"
-
-    content = (
-        "Capa Master pendiente de implementación.\n"
-        f"Execution ID: {execution_id}\n"
-        f"Origen Staging: {staging_key}\n"
-        "Formato futuro: Parquet\n"
+    # Leer Staging
+    response = s3.get_object(
+        Bucket=RUSTFS_BUCKET,
+        Key=staging_key,
     )
 
+    records = json.loads(response["Body"].read().decode("utf-8"))
+
+    if not records:
+        raise RuntimeError("Staging no contiene registros.")
+
+    # Carpeta Master de esta ejecución
+    master_prefix = (
+        f"master/mst_random_users_{execution_id}/"
+    )
+
+    total_records = len(records)
+    total_files = 0
+
+    # Dividir registros en bloques de 1.000
+    for start in range(0, total_records, MAX_RECORDS_PER_PARQUET):
+
+        chunk = records[
+            start:start + MAX_RECORDS_PER_PARQUET
+        ]
+
+        table = pa.Table.from_pylist(chunk)
+
+        parquet_buffer = io.BytesIO()
+
+        pq.write_table(
+            table,
+            parquet_buffer,
+            compression="snappy",
+        )
+
+        parquet_buffer.seek(0)
+
+        file_number = total_files + 1
+
+        parquet_key = (
+            f"{master_prefix}part-{file_number:05d}.parquet"
+        )
+
+        s3.put_object(
+            Bucket=RUSTFS_BUCKET,
+            Key=parquet_key,
+            Body=parquet_buffer.getvalue(),
+            ContentType="application/octet-stream",
+        )
+
+        total_files += 1
+
+        print(
+            f"Parquet generado: {parquet_key} "
+            f"({len(chunk)} registros)"
+        )
+
+    # Crear marcador de finalización
     s3.put_object(
         Bucket=RUSTFS_BUCKET,
-        Key=marker_key,
-        Body=content.encode("utf-8"),
-        ContentType="text/plain",
+        Key=f"{master_prefix}_SUCCESS",
+        Body=b"",
     )
 
-    print(f"Estructura Master preparada: {master_folder}")
+    print(
+        f"Master generado: {total_records} registros, "
+        f"{total_files} archivos Parquet."
+    )
+
+    return master_prefix
+
+
+# ============================================================
+# MASTER PARQUET -> POSTGRESQL
+# ============================================================
+
+def load_master_to_postgres(master_prefix, execution_id):
+    """
+    Lee todos los Parquet de una ejecución desde RustFS
+    y carga los registros en PostgreSQL.
+    """
+
+    s3 = get_s3_client()
+
+    conn = get_postgres_connection()
+
+    total_records = 0
+
+    try:
+        # Registrar el inicio de la ejecución.
+        with conn.cursor() as cursor:
+
+            cursor.execute(
+                """
+                INSERT INTO etl.ejecuciones (
+                    ingestion_id,
+                    proceso,
+                    origen,
+                    estado,
+                    cantidad_registros,
+                    fecha_inicio,
+                    observaciones
+                )
+                VALUES (
+                    %s,
+                    %s,
+                    %s,
+                    %s,
+                    0,
+                    NOW(),
+                    %s
+                )
+                ON CONFLICT (ingestion_id)
+                DO UPDATE SET
+                    estado = EXCLUDED.estado,
+                    cantidad_registros = 0,
+                    fecha_inicio = NOW(),
+                    fecha_fin = NULL,
+                    observaciones = EXCLUDED.observaciones;
+                """,
+                (
+                    execution_id,
+                    "randomuser_kafka_to_rustfs",
+                    "RustFS - Master Parquet",
+                    "EN_PROCESO",
+                    f"Prefijo: {master_prefix}",
+                ),
+            )
+
+        conn.commit()
+
+        # Buscar todos los archivos Parquet.
+        paginator = s3.get_paginator("list_objects_v2")
+
+        parquet_keys = []
+
+        for page in paginator.paginate(
+            Bucket=RUSTFS_BUCKET,
+            Prefix=master_prefix,
+        ):
+            for item in page.get("Contents", []):
+
+                key = item["Key"]
+
+                if key.endswith(".parquet"):
+                    parquet_keys.append(key)
+
+        parquet_keys.sort()
+
+        if not parquet_keys:
+            raise RuntimeError(
+                f"No se encontraron Parquet en {master_prefix}"
+            )
+
+        # Columnas que se insertarán en PostgreSQL.
+        columns = [
+            "ingestion_id",
+            "gender",
+            "first_name",
+            "last_name",
+            "full_name",
+            "email",
+            "country",
+            "city",
+            "postcode",
+            "dob_date",
+            "dob_age",
+            "phone",
+            "nationality",
+            "picture",
+            "source_system",
+            "ingestion_timestamp",
+            "ingestion_date",
+        ]
+
+        insert_sql = """
+            INSERT INTO master.random_users (
+                ingestion_id,
+                gender,
+                first_name,
+                last_name,
+                full_name,
+                email,
+                country,
+                city,
+                postcode,
+                dob_date,
+                dob_age,
+                phone,
+                nationality,
+                picture,
+                source_system,
+                ingestion_timestamp,
+                ingestion_date
+            )
+            VALUES %s;
+        """
+
+        # Leer cada Parquet y cargar sus registros.
+        with conn.cursor() as cursor:
+
+            # Eliminar registros de una ejecución anterior,
+            # en caso de que Airflow esté reintentando la tarea.
+            cursor.execute(
+                """
+                DELETE FROM master.random_users
+                WHERE ingestion_id = %s;
+                """,
+                (execution_id,),
+            )
+
+            print(
+                f"Registros anteriores eliminados: {cursor.rowcount}"
+            )
+
+            for parquet_key in parquet_keys:
+
+                response = s3.get_object(
+                    Bucket=RUSTFS_BUCKET,
+                    Key=parquet_key,
+                )
+
+                parquet_bytes = io.BytesIO(
+                    response["Body"].read()
+                )
+
+                table = pq.read_table(parquet_bytes)
+
+                records = table.to_pylist()
+
+                values = []
+
+                for record in records:
+
+                    values.append((
+                        execution_id,
+                        record.get("gender"),
+                        record.get("first_name"),
+                        record.get("last_name"),
+                        record.get("full_name"),
+                        record.get("email"),
+                        record.get("country"),
+                        record.get("city"),
+                        str(record.get("postcode"))
+                        if record.get("postcode") is not None
+                        else None,
+                        parse_date(record.get("dob_date")),
+                        record.get("dob_age"),
+                        record.get("phone"),
+                        record.get("nationality"),
+                        record.get("picture"),
+                        record.get("source_system"),
+                        parse_timestamp(
+                            record.get("ingestion_timestamp")
+                        ),
+                        parse_date(record.get("ingestion_date")),
+                    ))
+
+                if values:
+                    execute_values(
+                        cursor,
+                        insert_sql,
+                        values,
+                        page_size=500,
+                    )
+
+                    total_records += len(values)
+
+                print(
+                    f"Procesado {parquet_key}: "
+                    f"{len(values)} registros."
+                )
+
+            # Actualizar estado de la ejecución.
+            cursor.execute(
+                """
+                UPDATE etl.ejecuciones
+                SET
+                    estado = 'COMPLETADO',
+                    cantidad_registros = %s,
+                    fecha_fin = NOW()
+                WHERE ingestion_id = %s;
+                """,
+                (total_records, execution_id),
+            )
+
+        conn.commit()
+
+        print(
+            f"PostgreSQL: {total_records} registros cargados "
+            f"para la ejecución {execution_id}."
+        )
+
+        return total_records
+
+    except Exception as error:
+
+        conn.rollback()
+
+        # Registrar el error en una transacción independiente.
+        with conn.cursor() as cursor:
+
+            cursor.execute(
+                """
+                UPDATE etl.ejecuciones
+                SET
+                    estado = 'ERROR',
+                    fecha_fin = NOW(),
+                    observaciones = %s
+                WHERE ingestion_id = %s;
+                """,
+                (str(error)[:4000], execution_id),
+            )
+
+        conn.commit()
+
+        raise
+
+    finally:
+        conn.close()

@@ -1,4 +1,3 @@
-
 import sys
 from datetime import timedelta
 
@@ -12,9 +11,9 @@ sys.path.insert(0, "/opt/airflow/scripts")
 from randomuser_lake import (
     extract_kafka_to_raw,
     load_staging,
-    prepare_master,
+    create_master_parquet,
+    load_master_to_postgres,
 )
-
 
 default_args = {
     "owner": "data-engineering",
@@ -23,10 +22,9 @@ default_args = {
     "retry_delay": timedelta(minutes=2),
 }
 
-
 with DAG(
     dag_id="randomuser_kafka_to_rustfs",
-    description="ETL desde Kafka hacia RustFS con arquitectura Medallion",
+    description="ETL Kafka -> RustFS Medallion -> PostgreSQL",
     schedule="*/10 * * * *",
     start_date=pendulum.datetime(
         2026, 12, 17,
@@ -35,7 +33,7 @@ with DAG(
     catchup=False,
     max_active_runs=1,
     default_args=default_args,
-    tags=["randomuser", "kafka", "rustfs", "etl"],
+    tags=["randomuser", "kafka", "rustfs", "postgres", "etl"],
 ) as dag:
 
     raw_task = PythonOperator(
@@ -56,12 +54,21 @@ with DAG(
     )
 
     master_task = PythonOperator(
-        task_id="prepare_master_structure",
-        python_callable=prepare_master,
+        task_id="create_master_parquet",
+        python_callable=create_master_parquet,
         op_kwargs={
             "staging_key": "{{ ti.xcom_pull(task_ids='transform_raw_to_staging') }}",
             "execution_id": "{{ ts_nodash }}",
         },
     )
 
-    raw_task >> staging_task >> master_task
+    postgres_task = PythonOperator(
+        task_id="load_master_to_postgres",
+        python_callable=load_master_to_postgres,
+        op_kwargs={
+            "master_prefix": "{{ ti.xcom_pull(task_ids='create_master_parquet') }}",
+            "execution_id": "{{ ts_nodash }}",
+        },
+    )
+
+    raw_task >> staging_task >> master_task >> postgres_task
