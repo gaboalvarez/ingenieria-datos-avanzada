@@ -14,8 +14,6 @@ x-airflow-common:
     RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
     RUSTFS_BUCKET: datalake
     AWS_DEFAULT_REGION: us-east-1
-
-    _PIP_ADDITIONAL_REQUIREMENTS: boto3==1.42.20
     
     AIRFLOW__CORE__EXECUTOR: CeleryExecutor
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager

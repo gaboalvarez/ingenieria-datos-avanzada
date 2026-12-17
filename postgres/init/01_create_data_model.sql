@@ -56,12 +56,6 @@ CREATE TABLE IF NOT EXISTS master.random_users (
 
     fecha_carga         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
-    CONSTRAINT pk_random_users
-        PRIMARY KEY (ingestion_id),
-
-    CONSTRAINT fk_random_users_ejecuciones
-        FOREIGN KEY (ingestion_id)
-        REFERENCES etl.ejecuciones (ingestion_id)
 );
 
 
