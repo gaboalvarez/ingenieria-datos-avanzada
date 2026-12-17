@@ -2,30 +2,27 @@
 import os
 import json
 import logging
-import requests
+from datetime import datetime, timezone
 
-from confluent_kafka import Producer, KafkaException
+import requests
+from confluent_kafka import Producer, KafkaException, KafkaError
 from confluent_kafka.admin import AdminClient, NewTopic
 
-# --------------------------------
-# CONFIGURACION
-# --------------------------------
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
     "KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"
 )
 
 KAFKA_TOPIC = "randomusers"
-
 API_URL = "https://randomuser.me/api/"
 
 
-# --------------------------------
-# 1. CREAR TOPIC SI NO EXISTE
-# --------------------------------
-
 def create_topic():
-
     admin = AdminClient({
         "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS
     })
@@ -38,24 +35,18 @@ def create_topic():
 
     futures = admin.create_topics([topic])
 
-    for topic_name, future in futures.items():
+    for _, future in futures.items():
         try:
             future.result()
-            logging.info(f"Topic creado: {topic_name}")
-
-        except KafkaException as e:
-            if "TOPIC_ALREADY_EXISTS" in str(e):
-                logging.info(f"El topic {topic_name} ya existe")
+            logging.info("Topic creado: %s", KAFKA_TOPIC)
+        except KafkaException as exc:
+            if exc.args[0].code() == KafkaError.TOPIC_ALREADY_EXISTS:
+                logging.info("El topic ya existe.")
             else:
                 raise
 
 
-# --------------------------------
-# 2. EXTRACT - CONSUMIR API
-# --------------------------------
-
 def extract_users(quantity=10):
-
     response = requests.get(
         API_URL,
         params={"results": quantity},
@@ -64,17 +55,10 @@ def extract_users(quantity=10):
 
     response.raise_for_status()
 
-    data = response.json()
+    return response.json()["results"]
 
-    return data["results"]
-
-
-# --------------------------------
-# 3. TRANSFORM - PROCESAR JSON
-# --------------------------------
 
 def transform_user(user):
-
     return {
         "id": user["login"]["uuid"],
         "gender": user["gender"],
@@ -83,88 +67,75 @@ def transform_user(user):
         "email": user["email"],
         "country": user["location"]["country"],
         "city": user["location"]["city"],
-        "postcode": user["location"]["postcode"],
-        "date_of_birth": user["dob"]["date"],
-        "age": user["dob"]["age"],
+        "state": user["location"]["state"],
+        "postcode": str(user["location"]["postcode"]),
+        "dob_date": user["dob"]["date"],
+        "dob_age": user["dob"]["age"],
         "phone": user["phone"],
         "nationality": user["nat"],
         "picture": user["picture"]["large"]
     }
 
 
-# --------------------------------
-# 4. LOAD - PUBLICAR EN KAFKA
-# --------------------------------
-
 def delivery_report(err, msg):
-
     if err is not None:
-        logging.error(f"Error publicando mensaje: {err}")
+        logging.error("Error entregando mensaje: %s", err)
     else:
         logging.info(
-            f"Mensaje enviado | Topic: {msg.topic()} "
-            f"| Partition: {msg.partition()} "
-            f"| Offset: {msg.offset()}"
+            "Mensaje enviado | topic=%s | partition=%s",
+            msg.topic(),
+            msg.partition()
         )
 
 
-def publish_users(users):
-
+def publish_users(users, batch_id):
     producer = Producer({
         "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
-        "client.id": "randomuser-producer",
         "acks": "all",
         "enable.idempotence": True
     })
 
     for user in users:
-
-        transformed_user = transform_user(user)
-
-        message = json.dumps(
-            transformed_user,
-            ensure_ascii=False
-        )
+        transformed = transform_user(user)
 
         producer.produce(
             topic=KAFKA_TOPIC,
-            key=transformed_user["id"],
-            value=message.encode("utf-8"),
+            key=transformed["id"],
+            value=json.dumps(transformed, ensure_ascii=False),
+            headers=[
+                ("batch_id", batch_id.encode("utf-8"))
+            ],
             callback=delivery_report
         )
 
         producer.poll(0)
 
-    # Esperar confirmacion de entrega de todos los mensajes
     remaining = producer.flush(30)
 
     if remaining > 0:
         raise RuntimeError(
-            f"Quedaron {remaining} mensajes sin entregar"
+            f"Quedaron {remaining} mensajes sin entregar."
         )
 
+    logging.info(
+        "%s usuarios publicados. Batch ID: %s",
+        len(users),
+        batch_id
+    )
 
-# --------------------------------
-# 5. EJECUCION PRINCIPAL
-# --------------------------------
 
-def run_producer(quantity=10):
+def run_producer(quantity=10, batch_id=None):
+    if batch_id is None:
+        batch_id = datetime.now(timezone.utc).strftime(
+            "%Y%m%dT%H%M%S"
+        )
 
-    logging.info("Iniciando proceso ETL RandomUser")
+    logging.info("Iniciando productor. Batch ID: %s", batch_id)
 
     create_topic()
 
     users = extract_users(quantity)
 
-    logging.info(f"Usuarios obtenidos: {len(users)}")
+    publish_users(users, batch_id)
 
-    publish_users(users)
-
-    logging.info("Proceso ETL finalizado correctamente")
-
-
-if __name__ == "__main__":
-
-    logging.basicConfig(level=logging.INFO)
-
-    run_producer(quantity=10)
+    return batch_id
