@@ -1,0 +1,11 @@
+requests
+httpx
+pydantic
+pandas
+pyarrow
+confluent-kafka
+sqlalchemy
+psycopg[binary]
+pymongo
+boto3
+python-dotenv
