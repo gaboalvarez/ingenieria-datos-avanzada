@@ -23,12 +23,12 @@ services:
     restart: always
     command: "--work_mem=10MB"
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_USER: ${OM_PG_ROOT_USER}
+      POSTGRES_PASSWORD: ${OM_PG_ROOT_PASSWORD}
     expose:
       - 5432
     ports:
-      - "5435:5432"
+      - "${OM_PG_PORT}:5432"
     volumes:
       - ./docker-volume/db-data-postgres:/var/lib/postgresql/data
     networks:
@@ -50,8 +50,8 @@ services:
     networks:
       - app_net
     ports:
-      - "9200:9200"
-      - "9300:9300"
+      - "${OM_ES_HTTP_PORT}:9200"
+      - "${OM_ES_TRANSPORT_PORT}:9300"
     healthcheck:
       test: "curl -s http://localhost:9200/_cluster/health?pretty | grep status | grep -qE 'green|yellow' || exit 1"
       interval: 15s
@@ -133,8 +133,8 @@ services:
       DB_DRIVER_CLASS: ${DB_DRIVER_CLASS:-org.postgresql.Driver}
       DB_SCHEME: ${DB_SCHEME:-postgresql}
       DB_PARAMS: ${DB_PARAMS:-allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC}
-      DB_USER: ${DB_USER:-openmetadata_user}
-      DB_USER_PASSWORD: ${DB_USER_PASSWORD:-openmetadata_password}
+      DB_USER: ${OM_DB_USER}
+      DB_USER_PASSWORD: ${OM_DB_PASSWORD}
       DB_HOST: ${DB_HOST:-postgresql}
       DB_PORT: ${DB_PORT:-5432}
       OM_DATABASE: ${OM_DATABASE:-openmetadata_db}
@@ -172,8 +172,8 @@ services:
       PIPELINE_SERVICE_IP_INFO_ENABLED: ${PIPELINE_SERVICE_IP_INFO_ENABLED:-false}
       PIPELINE_SERVICE_CLIENT_HOST_IP: ${PIPELINE_SERVICE_CLIENT_HOST_IP:-""}
       PIPELINE_SERVICE_CLIENT_SECRETS_MANAGER_LOADER: ${PIPELINE_SERVICE_CLIENT_SECRETS_MANAGER_LOADER:-"noop"}
-      AIRFLOW_USERNAME: ${AIRFLOW_USERNAME:-admin}
-      AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
+      AIRFLOW_USERNAME: ${AIRFLOW_USERNAME}
+      AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD}
       AIRFLOW_TIMEOUT: ${AIRFLOW_TIMEOUT:-10}
       AIRFLOW_TRUST_STORE_PATH: ${AIRFLOW_TRUST_STORE_PATH:-""}
       AIRFLOW_TRUST_STORE_PASSWORD: ${AIRFLOW_TRUST_STORE_PASSWORD:-""}
@@ -305,8 +305,8 @@ services:
       DB_DRIVER_CLASS: ${DB_DRIVER_CLASS:-org.postgresql.Driver}
       DB_SCHEME: ${DB_SCHEME:-postgresql}
       DB_PARAMS: ${DB_PARAMS:-allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC}
-      DB_USER: ${DB_USER:-openmetadata_user}
-      DB_USER_PASSWORD: ${DB_USER_PASSWORD:-openmetadata_password}
+      DB_USER: ${OM_DB_USER:-openmetadata_user}
+      DB_USER_PASSWORD: ${OM_DB_PASSWORD}
       DB_HOST: ${DB_HOST:-postgresql}
       DB_PORT: ${DB_PORT:-5432}
       OM_DATABASE: ${OM_DATABASE:-openmetadata_db}
@@ -399,8 +399,8 @@ services:
       - 8585
       - 8586
     ports:
-      - "8585:8585"
-      - "8586:8586"
+      - "${OM_SERVER_PORT}:8585"
+      - "${OM_ADMIN_PORT}:8586"
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -431,9 +431,9 @@ services:
       DB_HOST: ${AIRFLOW_DB_HOST:-postgresql}
       DB_PORT: ${AIRFLOW_DB_PORT:-5432}
       AIRFLOW_DB: ${AIRFLOW_DB:-airflow_db}
-      DB_USER: ${AIRFLOW_DB_USER:-airflow_user}
+      DB_USER: ${AIRFLOW_DB_USER}
       DB_SCHEME: ${AIRFLOW_DB_SCHEME:-postgresql+psycopg2}
-      DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow_pass}
+      DB_PASSWORD: ${AIRFLOW_DB_PASSWORD}
       DB_PROPERTIES: ${AIRFLOW_DB_PROPERTIES:-}
     entrypoint: /bin/bash
     command:
@@ -441,7 +441,7 @@ services:
     expose:
       - 8080
     ports:
-      - "8081:8080"
+      - "${OM_INGESTION_PORT}:8080"
     networks:
       - app_net
       - red_infra

@@ -1,0 +1,25 @@
+# Variables de entorno y credenciales
+.env
+.env.*
+!.env.example
+
+# Volúmenes o carpetas de datos locales si guardás algo ahí
+docker-volume/
+data/
+logs/
+
+# Python (si hacés productores/consumidores o scripts)
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Rust (si hacés el consumidor en Rust)
+target/
+
+# Editores / sistema
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
